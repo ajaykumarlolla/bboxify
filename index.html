@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>bboxify — Precision BBox Extractor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css"/>
+<style>
+  :root {
+    --bg: #080c14;
+    --surface: #0d1422;
+    --surface2: #111827;
+    --border: rgba(0,210,255,0.12);
+    --accent: #00d2ff;
+    --accent2: #7b5ea7;
+    --accent3: #ff6b35;
+    --text: #e2eaf5;
+    --text-muted: #5c7a9e;
+    --glow: 0 0 20px rgba(0,210,255,0.25);
+    --glow-strong: 0 0 40px rgba(0,210,255,0.4);
+    --radius: 10px;
+    --mono: 'Space Mono', monospace;
+    --display: 'Syne', sans-serif;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--display);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* ── Scanline overlay ── */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.03) 2px,
+      rgba(0,0,0,0.03) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* ── Header ── */
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 24px;
+    height: 56px;
+    background: rgba(8,12,20,0.95);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(20px);
+    position: relative;
+    z-index: 1000;
+    flex-shrink: 0;
+  }
+
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .logo-icon {
+    width: 32px;
+    height: 32px;
+    position: relative;
+  }
+
+  .logo-icon svg {
+    width: 100%;
+    height: 100%;
+    filter: drop-shadow(0 0 8px var(--accent));
+  }
+
+  .logo-name {
+    font-family: var(--display);
+    font-weight: 800;
+    font-size: 20px;
+    letter-spacing: -0.5px;
+    background: linear-gradient(90deg, var(--accent), #a78bfa);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  .logo-tag {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    border: 1px solid var(--border);
+    padding: 2px 7px;
+    border-radius: 4px;
+  }
+
+  .header-right {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .status-dot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    letter-spacing: 1px;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px #22c55e;
+    animation: pulse-dot 2s ease-in-out infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  .clear-btn {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    padding: 5px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+  }
+
+  .clear-btn:hover {
+    color: var(--accent3);
+    border-color: var(--accent3);
+    background: rgba(255,107,53,0.05);
+  }
+
+  /* ── Layout ── */
+  .app-body {
+    display: flex;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* ── Map ── */
+  #map {
+    flex: 1;
+    position: relative;
+    background: #0a0f1a;
+  }
+
+  /* Leaflet overrides */
+  .leaflet-tile-pane { filter: saturate(0.3) brightness(0.7) hue-rotate(180deg) invert(1) sepia(0.3); }
+  .leaflet-control-zoom { border: 1px solid var(--border) !important; background: var(--surface) !important; }
+  .leaflet-control-zoom a {
+    background: var(--surface) !important;
+    color: var(--accent) !important;
+    border-bottom: 1px solid var(--border) !important;
+    font-size: 16px !important;
+    transition: background 0.2s !important;
+  }
+  .leaflet-control-zoom a:hover { background: var(--surface2) !important; }
+  .leaflet-draw-toolbar a { background-color: var(--surface) !important; border-bottom: 1px solid var(--border) !important; }
+  .leaflet-draw-toolbar { border: 1px solid var(--border) !important; background: var(--surface) !important; }
+  .leaflet-draw-toolbar a { color: var(--accent) !important; filter: invert(1) sepia(1) saturate(5) hue-rotate(175deg); }
+  .leaflet-draw-toolbar a:hover { background: var(--surface2) !important; }
+  .leaflet-popup-content-wrapper {
+    background: var(--surface) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: var(--radius) !important;
+    box-shadow: var(--glow) !important;
+    color: var(--text) !important;
+    font-family: var(--mono) !important;
+  }
+  .leaflet-popup-tip { background: var(--surface) !important; }
+
+  /* Draw shapes style */
+  .leaflet-interactive {
+    stroke: var(--accent) !important;
+    fill: rgba(0,210,255,0.08) !important;
+    stroke-width: 2 !important;
+  }
+
+  /* Map crosshair overlay */
+  .map-coords {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--accent);
+    background: rgba(8,12,20,0.8);
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    border-radius: 6px;
+    z-index: 500;
+    letter-spacing: 1px;
+    backdrop-filter: blur(8px);
+  }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    width: 340px;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .sidebar::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0.5;
+  }
+
+  /* ── BBox Panel ── */
+  .bbox-panel {
+    padding: 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .panel-label {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .panel-label::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+
+  .bbox-display {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    position: relative;
+    transition: border-color 0.3s;
+  }
+
+  .bbox-display.has-data {
+    border-color: rgba(0,210,255,0.3);
+    box-shadow: 0 0 20px rgba(0,210,255,0.05);
+  }
+
+  .bbox-display .bbox-values {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--accent);
+    line-height: 1.8;
+    word-break: break-all;
+  }
+
+  .bbox-display .bbox-values span.bracket { color: var(--text-muted); }
+  .bbox-display .bbox-values span.num { color: #7dd3fc; }
+  .bbox-display .bbox-values span.comma { color: var(--text-muted); }
+
+  .bbox-placeholder {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    text-align: center;
+    padding: 8px 0;
+    line-height: 1.6;
+  }
+
+  /* ── Coords grid ── */
+  .coords-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .coord-cell {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    transition: border-color 0.3s;
+  }
+
+  .coord-cell.has-value { border-color: rgba(0,210,255,0.2); }
+
+  .coord-label {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 2px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+  }
+
+  .coord-value {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--text);
+    min-height: 18px;
+  }
+
+  .coord-value.filled { color: #7dd3fc; }
+
+  /* ── Format selector ── */
+  .format-selector {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+
+  .format-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: var(--mono);
+    color: var(--text-muted);
+    font-size: 11px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .format-btn:hover {
+    border-color: rgba(0,210,255,0.3);
+    color: var(--text);
+    background: rgba(0,210,255,0.03);
+  }
+
+  .format-btn.copied {
+    border-color: #22c55e;
+    color: #22c55e;
+    background: rgba(34,197,94,0.05);
+  }
+
+  .format-btn .fmt-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .fmt-badge {
+    font-size: 9px;
+    letter-spacing: 1px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0,210,255,0.1);
+    color: var(--accent);
+    border: 1px solid rgba(0,210,255,0.2);
+    text-transform: uppercase;
+  }
+
+  .fmt-badge.wkt { background: rgba(123,94,167,0.1); color: #a78bfa; border-color: rgba(123,94,167,0.2); }
+  .fmt-badge.geojson { background: rgba(255,107,53,0.1); color: #ff8c5a; border-color: rgba(255,107,53,0.2); }
+  .fmt-badge.ogc { background: rgba(251,191,36,0.1); color: #fbbf24; border-color: rgba(251,191,36,0.2); }
+  .fmt-badge.leaflet { background: rgba(34,197,94,0.1); color: #4ade80; border-color: rgba(34,197,94,0.2); }
+
+  .copy-icon {
+    opacity: 0.4;
+    transition: opacity 0.2s;
+    font-size: 12px;
+  }
+
+  .format-btn:hover .copy-icon { opacity: 1; }
+  .format-btn.copied .copy-icon { opacity: 1; }
+
+  .format-btn.disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  .format-btn.disabled:hover {
+    border-color: var(--border);
+    color: var(--text-muted);
+    background: var(--bg);
+  }
+
+  /* ── History ── */
+  .history-section {
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px;
+  }
+
+  .history-section::-webkit-scrollbar { width: 4px; }
+  .history-section::-webkit-scrollbar-track { background: transparent; }
+  .history-section::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+  .history-empty {
+    text-align: center;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 20px;
+    line-height: 2;
+  }
+
+  .history-item {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 8px;
+    cursor: pointer;
+    transition: all 0.2s;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .history-item::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent);
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+
+  .history-item:hover {
+    border-color: rgba(0,210,255,0.25);
+    background: rgba(0,210,255,0.02);
+  }
+
+  .history-item:hover::before { opacity: 1; }
+
+  .history-item-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .history-time {
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+  }
+
+  .history-type {
+    font-size: 9px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+  }
+
+  .history-type.rect { background: rgba(0,210,255,0.1); color: var(--accent); }
+  .history-type.poly { background: rgba(123,94,167,0.1); color: #a78bfa; }
+
+  .history-values {
+    font-family: var(--mono);
+    font-size: 10px;
+    color: #7dd3fc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .history-delete {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    opacity: 0;
+    transition: all 0.2s;
+    font-size: 14px;
+    line-height: 1;
+    padding: 4px;
+  }
+
+  .history-item:hover .history-delete { opacity: 1; }
+  .history-delete:hover { color: var(--accent3) !important; }
+
+  /* ── Toast notification ── */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    background: var(--surface2);
+    border: 1px solid rgba(0,210,255,0.3);
+    border-radius: 8px;
+    padding: 10px 20px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--accent);
+    letter-spacing: 1px;
+    z-index: 99999;
+    opacity: 0;
+    transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow: var(--glow);
+    pointer-events: none;
+    white-space: nowrap;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* ── Hint overlay ── */
+  .map-hint {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    pointer-events: none;
+    z-index: 400;
+    transition: opacity 0.5s;
+  }
+
+  .map-hint.hidden { opacity: 0; }
+
+  .hint-icon {
+    font-size: 48px;
+    opacity: 0.12;
+    display: block;
+    margin-bottom: 10px;
+  }
+
+  .hint-text {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: rgba(255,255,255,0.2);
+    letter-spacing: 2px;
+    text-transform: uppercase;
+  }
+
+  /* ── Draw toolbar label ── */
+  .draw-toolbar-label {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 500;
+    display: flex;
+    gap: 6px;
+  }
+
+  .draw-tool-hint {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    background: rgba(8,12,20,0.85);
+    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: 6px;
+    backdrop-filter: blur(8px);
+    text-transform: uppercase;
+  }
+
+  /* ── Animated glow ring around active draw ── */
+  @keyframes ring-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(0,210,255,0.3); }
+    50% { box-shadow: 0 0 0 6px rgba(0,210,255,0); }
+  }
+
+  .sidebar-footer {
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .sidebar-footer span {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--text-muted);
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+
+  .history-count {
+    font-family: var(--mono);
+    font-size: 9px;
+    color: var(--accent);
+    letter-spacing: 1px;
+  }
+
+  .save-btn {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+  }
+
+  .save-btn:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: rgba(0,210,255,0.4);
+    background: rgba(0,210,255,0.05);
+  }
+
+  .save-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+  }
+
+  /* Animated border for sidebar when data comes in */
+  @keyframes border-flash {
+    0% { border-color: rgba(0,210,255,0.6); }
+    100% { border-color: var(--border); }
+  }
+
+  .flash { animation: border-flash 1s ease-out forwards; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <div class="logo-icon">
+      <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <!-- Grid lines -->
+        <line x1="8" y1="4" x2="8" y2="28" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <line x1="16" y1="4" x2="16" y2="28" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <line x1="24" y1="4" x2="24" y2="28" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <line x1="4" y1="8" x2="28" y2="8" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <line x1="4" y1="16" x2="28" y2="16" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <line x1="4" y1="24" x2="28" y2="24" stroke="#00d2ff" stroke-width="0.5" opacity="0.3"/>
+        <!-- BBox rectangle -->
+        <rect x="7" y="9" width="18" height="14" rx="1" stroke="#00d2ff" stroke-width="1.5" fill="rgba(0,210,255,0.06)"/>
+        <!-- Corner handles -->
+        <rect x="5" y="7" width="4" height="4" rx="1" fill="#00d2ff" opacity="0.9"/>
+        <rect x="23" y="7" width="4" height="4" rx="1" fill="#00d2ff" opacity="0.9"/>
+        <rect x="5" y="21" width="4" height="4" rx="1" fill="#00d2ff" opacity="0.9"/>
+        <rect x="23" y="21" width="4" height="4" rx="1" fill="#00d2ff" opacity="0.9"/>
+        <!-- Center crosshair -->
+        <circle cx="16" cy="16" r="1.5" fill="#00d2ff" opacity="0.6"/>
+        <line x1="13" y1="16" x2="19" y2="16" stroke="#00d2ff" stroke-width="0.75" opacity="0.4"/>
+        <line x1="16" y1="13" x2="16" y2="19" stroke="#00d2ff" stroke-width="0.75" opacity="0.4"/>
+      </svg>
+    </div>
+    <span class="logo-name">bboxify</span>
+    <span class="logo-tag">GIS Toolkit</span>
+  </div>
+  <div class="header-right">
+    <div class="status-dot"><div class="dot"></div>OSM LIVE</div>
+    <button class="clear-btn" onclick="clearAll()">✕ Clear</button>
+  </div>
+</header>
+
+<div class="app-body">
+  <div id="map">
+    <div class="map-hint" id="mapHint">
+      <span class="hint-icon">⬚</span>
+      <div class="hint-text">Use draw tools → top-left</div>
+    </div>
+    <div class="map-coords" id="mapCoords">Lat: — / Lon: —</div>
+  </div>
+
+  <div class="sidebar">
+    <div class="bbox-panel">
+      <div class="panel-label">Bounding Box</div>
+
+      <div class="bbox-display" id="bboxDisplay">
+        <div class="bbox-placeholder" id="bboxPlaceholder">Draw a rectangle or polygon<br>on the map to extract bbox</div>
+        <div class="bbox-values" id="bboxValues" style="display:none"></div>
+      </div>
+
+      <div class="coords-grid">
+        <div class="coord-cell" id="cell-minlon">
+          <div class="coord-label">min_lon</div>
+          <div class="coord-value" id="val-minlon">—</div>
+        </div>
+        <div class="coord-cell" id="cell-minlat">
+          <div class="coord-label">min_lat</div>
+          <div class="coord-value" id="val-minlat">—</div>
+        </div>
+        <div class="coord-cell" id="cell-maxlon">
+          <div class="coord-label">max_lon</div>
+          <div class="coord-value" id="val-maxlon">—</div>
+        </div>
+        <div class="coord-cell" id="cell-maxlat">
+          <div class="coord-label">max_lat</div>
+          <div class="coord-value" id="val-maxlat">—</div>
+        </div>
+      </div>
+
+      <div class="panel-label">Copy Format</div>
+
+      <div class="format-selector">
+        <button class="format-btn disabled" id="fmt-array" onclick="copyFormat('array')" title="[min_lon, min_lat, max_lon, max_lat]">
+          <span class="fmt-name"><span class="fmt-badge">ARRAY</span> [min_lon, min_lat, max_lon, max_lat]</span>
+          <span class="copy-icon">⎘</span>
+        </button>
+        <button class="format-btn disabled" id="fmt-wkt" onclick="copyFormat('wkt')" title="WKT Polygon">
+          <span class="fmt-name"><span class="fmt-badge wkt">WKT</span> POLYGON((x y, ...))</span>
+          <span class="copy-icon">⎘</span>
+        </button>
+        <button class="format-btn disabled" id="fmt-geojson" onclick="copyFormat('geojson')" title="GeoJSON BBox">
+          <span class="fmt-name"><span class="fmt-badge geojson">GeoJSON</span> bbox: [w,s,e,n]</span>
+          <span class="copy-icon">⎘</span>
+        </button>
+        <button class="format-btn disabled" id="fmt-ogc" onclick="copyFormat('ogc')" title="OGC Filter BBOX">
+          <span class="fmt-name"><span class="fmt-badge ogc">OGC</span> minx,miny,maxx,maxy</span>
+          <span class="copy-icon">⎘</span>
+        </button>
+        <button class="format-btn disabled" id="fmt-leaflet" onclick="copyFormat('leaflet')" title="Leaflet LatLngBounds">
+          <span class="fmt-name"><span class="fmt-badge leaflet">Leaflet</span> [[s,w],[n,e]]</span>
+          <span class="copy-icon">⎘</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="history-section">
+      <div class="panel-label">Recent BBoxes</div>
+      <div id="historyList">
+        <div class="history-empty" id="historyEmpty">No history yet.<br>Draw shapes to capture bboxes.</div>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <span class="history-count" id="historyCountLabel">0 / 10 saved</span>
+      <button class="save-btn" id="saveBtn" onclick="saveToHistory()" disabled>+ Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+<script>
+  // ── State ──────────────────────────────────────────────────────────────────
+  let currentBBox = null; // { minLon, minLat, maxLon, maxLat }
+  let history = JSON.parse(localStorage.getItem('bboxify_history') || '[]');
+  let currentLayer = null;
+
+  // ── Map init ───────────────────────────────────────────────────────────────
+  const map = L.map('map', { zoomControl: true, attributionControl: false }).setView([20, 0], 2);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap'
+  }).addTo(map);
+
+  L.control.attribution({ position: 'bottomright', prefix: '© OpenStreetMap contributors' }).addTo(map);
+
+  // ── Draw layer & controls ──────────────────────────────────────────────────
+  const drawnItems = new L.FeatureGroup();
+  map.addLayer(drawnItems);
+
+  const drawControl = new L.Control.Draw({
+    edit: { featureGroup: drawnItems, edit: { selectedPathOptions: { color: '#00d2ff', fillColor: '#00d2ff', fillOpacity: 0.1 } } },
+    draw: {
+      rectangle: {
+        shapeOptions: { color: '#00d2ff', weight: 2, fillColor: '#00d2ff', fillOpacity: 0.08, dashArray: '5 4' }
+      },
+      polygon: {
+        shapeOptions: { color: '#7b5ea7', weight: 2, fillColor: '#7b5ea7', fillOpacity: 0.08, dashArray: '5 4' },
+        allowIntersection: false
+      },
+      polyline: false, circle: false, circlemarker: false, marker: false
+    }
+  });
+  map.addControl(drawControl);
+
+  // ── Mouse coords ──────────────────────────────────────────────────────────
+  map.on('mousemove', e => {
+    document.getElementById('mapCoords').textContent =
+      `Lat: ${e.latlng.lat.toFixed(5)}  /  Lon: ${e.latlng.lng.toFixed(5)}`;
+  });
+
+  // ── Draw events ───────────────────────────────────────────────────────────
+  map.on(L.Draw.Event.CREATED, e => {
+    drawnItems.clearLayers();
+    drawnItems.addLayer(e.layer);
+    currentLayer = e.layer;
+    extractBBox(e.layer, e.layerType);
+    document.getElementById('mapHint').classList.add('hidden');
+  });
+
+  map.on(L.Draw.Event.EDITED, e => {
+    e.layers.eachLayer(layer => {
+      currentLayer = layer;
+      const type = layer instanceof L.Rectangle ? 'rectangle' : 'polygon';
+      extractBBox(layer, type);
+    });
+  });
+
+  map.on(L.Draw.Event.DELETED, () => {
+    currentBBox = null;
+    currentLayer = null;
+    resetBBoxUI();
+    document.getElementById('mapHint').classList.remove('hidden');
+  });
+
+  // ── BBox extraction ────────────────────────────────────────────────────────
+  function extractBBox(layer, type) {
+    const bounds = layer.getBounds();
+    currentBBox = {
+      minLon: bounds.getWest(),
+      minLat: bounds.getSouth(),
+      maxLon: bounds.getEast(),
+      maxLat: bounds.getNorth(),
+      type: type === 'rectangle' ? 'RECT' : 'POLY'
+    };
+    updateBBoxUI();
+  }
+
+  function r(n, d = 6) { return parseFloat(n.toFixed(d)); }
+
+  function updateBBoxUI() {
+    if (!currentBBox) return;
+    const { minLon, minLat, maxLon, maxLat } = currentBBox;
+
+    // Main display
+    const bboxDisp = document.getElementById('bboxDisplay');
+    bboxDisp.classList.add('has-data');
+    document.getElementById('bboxPlaceholder').style.display = 'none';
+    const valEl = document.getElementById('bboxValues');
+    valEl.style.display = 'block';
+    valEl.innerHTML = `<span class="bracket">[</span><span class="num">${r(minLon)}</span><span class="comma">, </span><span class="num">${r(minLat)}</span><span class="comma">, </span><span class="num">${r(maxLon)}</span><span class="comma">, </span><span class="num">${r(maxLat)}</span><span class="bracket">]</span>`;
+
+    // Coord cells
+    setCell('minlon', r(minLon));
+    setCell('minlat', r(minLat));
+    setCell('maxlon', r(maxLon));
+    setCell('maxlat', r(maxLat));
+
+    // Enable buttons
+    ['fmt-array','fmt-wkt','fmt-geojson','fmt-ogc','fmt-leaflet'].forEach(id => {
+      const btn = document.getElementById(id);
+      btn.classList.remove('disabled');
+    });
+
+    document.getElementById('saveBtn').disabled = false;
+    bboxDisp.classList.add('flash');
+    setTimeout(() => bboxDisp.classList.remove('flash'), 1000);
+  }
+
+  function setCell(key, val) {
+    const cell = document.getElementById(`cell-${key}`);
+    const valEl = document.getElementById(`val-${key}`);
+    cell.classList.add('has-value');
+    valEl.classList.add('filled');
+    valEl.textContent = val;
+  }
+
+  function resetBBoxUI() {
+    document.getElementById('bboxDisplay').classList.remove('has-data');
+    document.getElementById('bboxPlaceholder').style.display = 'block';
+    document.getElementById('bboxValues').style.display = 'none';
+    ['minlon','minlat','maxlon','maxlat'].forEach(k => {
+      document.getElementById(`cell-${k}`).classList.remove('has-value');
+      const v = document.getElementById(`val-${k}`);
+      v.classList.remove('filled');
+      v.textContent = '—';
+    });
+    ['fmt-array','fmt-wkt','fmt-geojson','fmt-ogc','fmt-leaflet'].forEach(id => {
+      document.getElementById(id).classList.add('disabled');
+    });
+    document.getElementById('saveBtn').disabled = true;
+  }
+
+  // ── Format generators ──────────────────────────────────────────────────────
+  function getFormat(type) {
+    if (!currentBBox) return null;
+    const { minLon, minLat, maxLon, maxLat } = currentBBox;
+    const w = r(minLon), s = r(minLat), e = r(maxLon), n = r(maxLat);
+    switch (type) {
+      case 'array':
+        return `[${w}, ${s}, ${e}, ${n}]`;
+      case 'wkt':
+        return `POLYGON((${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} ${s}))`;
+      case 'geojson':
+        return JSON.stringify({ type: "Feature", bbox: [w, s, e, n], geometry: { type: "Polygon", coordinates: [[[w,s],[e,s],[e,n],[w,n],[w,s]]] }, properties: {} }, null, 2);
+      case 'ogc':
+        return `${w},${s},${e},${n}`;
+      case 'leaflet':
+        return `[[${s}, ${w}], [${n}, ${e}]]`;
+    }
+  }
+
+  async function copyFormat(type) {
+    if (!currentBBox) return;
+    const btn = document.getElementById(`fmt-${type}`);
+    if (btn.classList.contains('disabled')) return;
+    const text = getFormat(type);
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.classList.add('copied');
+      const icon = btn.querySelector('.copy-icon');
+      icon.textContent = '✓';
+      showToast(`Copied ${type.toUpperCase()} format`);
+      setTimeout(() => { btn.classList.remove('copied'); icon.textContent = '⎘'; }, 2000);
+    } catch {
+      showToast('Copy failed — try selecting manually');
+    }
+  }
+
+  // ── History ────────────────────────────────────────────────────────────────
+  function saveToHistory() {
+    if (!currentBBox) return;
+    if (history.length >= 10) history.shift();
+    const { minLon, minLat, maxLon, maxLat, type } = currentBBox;
+    history.push({
+      id: Date.now(),
+      minLon: r(minLon), minLat: r(minLat),
+      maxLon: r(maxLon), maxLat: r(maxLat),
+      type,
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    });
+    localStorage.setItem('bboxify_history', JSON.stringify(history));
+    renderHistory();
+    showToast('Saved to history');
+  }
+
+  function renderHistory() {
+    const list = document.getElementById('historyList');
+    const empty = document.getElementById('historyEmpty');
+    document.getElementById('historyCountLabel').textContent = `${history.length} / 10 saved`;
+
+    if (!history.length) {
+      empty.style.display = 'block';
+      list.innerHTML = '';
+      list.appendChild(empty);
+      return;
+    }
+
+    // Build items in reverse (newest first)
+    const items = [...history].reverse();
+    list.innerHTML = '';
+    items.forEach(h => {
+      const div = document.createElement('div');
+      div.className = 'history-item';
+      div.innerHTML = `
+        <div class="history-item-header">
+          <span class="history-time">${h.time}</span>
+          <span class="history-type ${h.type === 'RECT' ? 'rect' : 'poly'}">${h.type}</span>
+        </div>
+        <div class="history-values">[${h.minLon}, ${h.minLat}, ${h.maxLon}, ${h.maxLat}]</div>
+        <button class="history-delete" onclick="deleteHistory(${h.id}, event)">✕</button>
+      `;
+      div.addEventListener('click', () => recallHistory(h));
+      list.appendChild(div);
+    });
+  }
+
+  function recallHistory(h) {
+    currentBBox = { minLon: h.minLon, minLat: h.minLat, maxLon: h.maxLon, maxLat: h.maxLat, type: h.type };
+
+    // Draw rectangle on map
+    drawnItems.clearLayers();
+    const bounds = [[h.minLat, h.minLon], [h.maxLat, h.maxLon]];
+    const rect = L.rectangle(bounds, { color: '#00d2ff', weight: 2, fillColor: '#00d2ff', fillOpacity: 0.08, dashArray: '5 4' });
+    drawnItems.addLayer(rect);
+    map.fitBounds(bounds, { padding: [40, 40] });
+    document.getElementById('mapHint').classList.add('hidden');
+
+    updateBBoxUI();
+    showToast('History item loaded');
+  }
+
+  function deleteHistory(id, e) {
+    e.stopPropagation();
+    history = history.filter(h => h.id !== id);
+    localStorage.setItem('bboxify_history', JSON.stringify(history));
+    renderHistory();
+  }
+
+  // ── Clear all ──────────────────────────────────────────────────────────────
+  function clearAll() {
+    drawnItems.clearLayers();
+    currentBBox = null;
+    currentLayer = null;
+    resetBBoxUI();
+    document.getElementById('mapHint').classList.remove('hidden');
+  }
+
+  // ── Toast ──────────────────────────────────────────────────────────────────
+  let toastTimer;
+  function showToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+
+  // ── Init ───────────────────────────────────────────────────────────────────
+  renderHistory();
+
+  // Custom draw toolbar tooltip text
+  document.addEventListener('DOMContentLoaded', () => {
+    // nothing extra needed
+  });
+</script>
+</body>
+</html>
